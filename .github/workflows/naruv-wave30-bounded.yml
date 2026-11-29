@@ -19,7 +19,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: review
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo CI_HEAD_BINDING_INVALID; exit 1; }
           test "$(git -C review rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git -C review rev-parse HEAD^)" = 693cfc7556c2a4e55e0c1320c4578978e6559526
+          test "$(git -C review rev-parse HEAD^)" = 5337438329bf20de9a691e6ded6aa6c37f39960f
           test "$(git -C source rev-parse HEAD)" = 386077c311f23d313f60678d3e23692b0e070fbf
           test "$(git -C wave5 rev-parse HEAD)" = 61adef8e3c4baeb9cfb2b1969cea712a14e68749
           q="$PWD/review/docs/review"
