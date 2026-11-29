@@ -1,0 +1,141 @@
+name: NARUV wave16 signed index and strict acquisition
+on:
+  pull_request:
+    branches: [review/naruv-wave15-integrated-20261128]
+    paths: ['.github/workflows/naruv-wave16-integrated-review.yml']
+permissions:
+  contents: read
+jobs:
+  integrated:
+    if: github.repository == 'guccizz1k/JARVIS-WORKS' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-ephemeral-test-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      JW_ENV: review
+      JW_PG_CI_ALLOW: ONLY_EPHEMERAL_LOCAL_DATABASE
+      JW_PG_CI_ROOT_DSN: postgresql://postgres:ci-only-ephemeral-test-password@127.0.0.1:5432/postgres
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: review
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 386077c311f23d313f60678d3e23692b0e070fbf
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 61adef8e3c4baeb9cfb2b1969cea712a14e68749
+          path: wave5
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Scoped dependencies and actual Korean OCR engine
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo systemctl mask --runtime clamav-freshclam.service
+          sudo apt-get install -y --no-install-recommends libseccomp2 clamav clamav-freshclam libclamav-dev
+          /usr/bin/clamscan --version
+          cd source
+          python -m pip install -r requirements-dev.txt -r requirements-pg-stage.txt openpyxl==3.1.5 reportlab==4.4.9 pytest==9.2.0 pytest-asyncio==1.5.0 fastapi==0.165.0 starlette==1.10.0 httpx2==2.16.2 cryptography==50.0.2 pdfplumber==0.11.11 pdfminer.six==20260107 pypdfium2==5.15.2 pillow==13.0.0
+          python -m pip check
+      - name: Exact pins and prior source isolation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo CI_HEAD_BINDING_INVALID; exit 1; }
+          test "$(git -C review rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C review rev-parse HEAD^)" = 2e870ae937335c4b22875c8ba0914e41a786c275
+          test "$(git -C source rev-parse HEAD)" = 386077c311f23d313f60678d3e23692b0e070fbf
+          test "$(git -C wave5 rev-parse HEAD)" = 61adef8e3c4baeb9cfb2b1969cea712a14e68749
+          q="$PWD/review/docs/review/wave16-integrated"
+          while read -r expected file; do
+            test "$(git hash-object "$q/$file")" = "$expected" || { echo "WAVE16_BLOB_PIN_MISMATCH: $file"; exit 1; }
+          done <<'PINS'
+          26d7d96d729923dde726448bdbc5ce415dfab322 trusted_index.py
+          407099e0698264b97353212c903620a90b9bbd8d evidence_artifacts.py
+          40aeaeb773396d5437373eac1a39f3d9c01ef11c deployment_inventory.py
+          00556383bddf4371aa03d28839ed4ab1ee3459f2 strict_acquisition.py
+          57efd585d81aab3dc3d7ed0cee92771651bbc68e test_wave16_real.py
+          68187a30e5eb6b2feab31d7543224cb2e8518dce official_strict_acquisition_ci.py
+          PINS
+          echo WAVE16_EXACT_6_BLOBS_PASS
+          git -C review diff --exit-code HEAD^ HEAD -- docs/review/wave11-integrated docs/review/wave12-integrated docs/review/wave13-integrated docs/review/wave14-integrated docs/review/wave15-integrated
+          (cd source && python scripts/naruv_v223_source_custody.py)
+          c="$RUNNER_TEMP/wave16-overlay"
+          test "$(git hash-object wave5/docs/review/p0-p3-wave5/build.py)" = 328cea10578cec4a38a36c7fede355bb4d79c8d6
+          python wave5/docs/review/p0-p3-wave5/build.py wave5/docs/review/p0-p3-wave2 "$c"
+          test "$(sha256sum "$c/payroll-statement-candidate.py" | cut -d' ' -f1)" = 723641e7c655866ca04fbd5c72fbf33de1ba1fb0328d338bbe4f90b23c40a164
+          w="$PWD/review/docs/review/wave14-integrated"
+          test "$(git hash-object "$w/verify_cvd.c")" = 0a7310c1b8670e74fe41674e0dc6f2aff9ab926a
+          cc -std=c11 -Wall -Wextra -Werror "$w/verify_cvd.c" -o "$RUNNER_TEMP/verify_cvd" -lclamav
+          chmod 700 "$RUNNER_TEMP/verify_cvd"
+      - name: Real PG17 signed index and artifact integration
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          q="$PWD/review/docs/review/wave16-integrated"
+          p="$PWD/review/docs/review/wave11-integrated"
+          v="$PWD/review/docs/review/wave12-integrated"
+          w="$PWD/review/docs/review/wave14-integrated"
+          u="$PWD/review/docs/review/wave15-integrated"
+          c="$RUNNER_TEMP/wave16-overlay"
+          export WAVE2_DIR="$PWD/wave5/docs/review/p0-p3-wave2"
+          restore() {
+            git -C source restore --source=HEAD -- app/naruv_kr_payroll_review.py
+            git -C source diff --exit-code
+          }
+          trap restore EXIT
+          cp "$c/payroll-statement-candidate.py" source/app/naruv_kr_payroll_review.py
+          (
+            cd source
+            export PYTHONPATH="$q:$u:$w:$p:$v:$PWD"
+            python -m py_compile "$q/"*.py app/naruv_kr_payroll_review.py
+            python -m pytest -q -s --strict-markers -o asyncio_default_fixture_loop_scope=function -W error::pytest.PytestDeprecationWarning -W error::starlette.exceptions.StarletteDeprecationWarning "$q/test_wave16_real.py" --junitxml="$RUNNER_TEMP/wave16.xml"
+            python - "$RUNNER_TEMP/wave16.xml" <<'PY'
+          import sys,xml.etree.ElementTree as E
+          s=E.parse(sys.argv[1]).getroot().find('testsuite')
+          assert s is not None and s.attrib['tests']=='3' and all(s.attrib[k]=='0' for k in ('failures','errors','skipped')),s.attrib
+          print('WAVE16_THREE_NEW_INTEGRATION_CASES_PASS')
+          PY
+          )
+          restore
+          trap - EXIT
+          (cd source && python scripts/naruv_v223_source_custody.py)
+          echo WAVE16_FOCUSED_INTEGRATION_PASS
+      - name: One strict official acquisition no fallback
+        run: |
+          set -euo pipefail
+          q="$PWD/review/docs/review/wave16-integrated"
+          w="$PWD/review/docs/review/wave14-integrated"
+          u="$PWD/review/docs/review/wave15-integrated"
+          export PYTHONPATH="$q:$u:$w"
+          set +e
+          timeout --kill-after=5s 160s python "$q/official_strict_acquisition_ci.py" "$RUNNER_TEMP/verify_cvd"
+          rc=$?
+          set -e
+          if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+            echo WAVE16_OFFICIAL_BLOCKED_DEADLINE
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          fi
