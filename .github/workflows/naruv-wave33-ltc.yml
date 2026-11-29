@@ -1,0 +1,47 @@
+name: NARUV wave33 LTC 2026 monthly cutover review
+on:
+  pull_request:
+    branches: [review/naruv-wave32-page-selection-20261129]
+    paths: ['.github/workflows/naruv-wave33-ltc.yml']
+permissions:
+  contents: read
+jobs:
+  ltc-reference:
+    if: github.repository == 'guccizz1k/JARVIS-WORKS' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Preserve predecessor and validate exact sources
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+          test "$(git rev-parse HEAD^)" = 3d0f1c73895dc9236a3484835f97201f83035eea
+          test "$(git diff --name-only 583c10e1406254b1c6368e340e14528197dc71e9 HEAD | sort)" = "$(printf '%s\n' '.github/workflows/naruv-wave33-ltc.yml' 'docs/review/wave33-ltc/ltc_monthly_reference.py' 'docs/review/wave33-ltc/test_ltc_monthly_reference.py' | sort)"
+          cd docs/review/wave33-ltc
+          test "$(git hash-object ltc_monthly_reference.py)" = b8e909cebf9901c793e3fadf1da0d9954a18c98b
+          test "$(git hash-object test_ltc_monthly_reference.py)" = 1f6be5796b6e5a5c5ab5cbd8f362f5796cba468e
+          python3 -m py_compile ltc_monthly_reference.py test_ltc_monthly_reference.py
+          echo WAVE33_EXACT_SOURCE_AND_ANCESTOR_PASS
+      - name: Three independent processes, exact acceptance count
+        run: |
+          set -euo pipefail
+          cd docs/review/wave33-ltc
+          export PYTHONDONTWRITEBYTECODE=1
+          for seed in 1 17 103; do
+            PYTHONHASHSEED="$seed" python3 - <<'PY'
+          import os,unittest
+          suite=unittest.defaultTestLoader.loadTestsFromName('test_ltc_monthly_reference')
+          assert suite.countTestCases()==12
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==12 and result.wasSuccessful() and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
+          print('WAVE33_12_CASES_64712_SWEEP_ASSERTIONS_PASS_SEED='+os.environ['PYTHONHASHSEED'])
+          PY
+          done
+          echo WAVE33_LTC_REFERENCE_ONLY_PASS
