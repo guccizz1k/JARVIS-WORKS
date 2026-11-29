@@ -1,0 +1,58 @@
+name: NARUV wave32 explicit page selection contract
+on:
+  pull_request:
+    branches: [review/naruv-wave31-queue-boundary-20261129]
+    paths: ['.github/workflows/naruv-wave32-selection.yml']
+permissions:
+  contents: read
+jobs:
+  review-contract:
+    if: github.repository == 'guccizz1k/JARVIS-WORKS' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Pinned predecessor and new sources
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEW_SHA"
+          test "$(git rev-parse HEAD^)" = 043924505169f97c1c0796cf8e3aea8f9be7d474
+          git diff --exit-code c4b1e02766d95a93b2a0be03cc36e984615a71a6 HEAD -- docs/review/wave11-integrated docs/review/wave12-integrated docs/review/wave20-integrated docs/review/wave29-integrated docs/review/wave29-diagnostics docs/review/wave30-bounded docs/review/wave31-boundary
+          cd docs/review
+          while read -r expected file; do
+            test "$(git hash-object "$file")" = "$expected" || { echo "BLOB_MISMATCH $file"; exit 1; }
+          done <<'PINS'
+          7620d04e3a3df909fcde9a862ea68f6f81e6c43e wave29-integrated/page_batch.py
+          8b1701e62235752c1130ee27bca869f50002d4f2 wave11-integrated/pinned/naruv_document_review.py
+          293217dffcf17bffd2ca26ecec8922edf6a391bd wave11-integrated/review_gates.py
+          faf84065232a2f16936d4875448313d36243bd5f wave12-integrated/queue_integrity.py
+          2970965fab8d10b93b223b96c0b0a09c25a7b974 wave11-integrated/local_queue_store.py
+          8276e2bc36f26f1770ee366cd78d2247ec992db3 wave20-integrated/scan_bound.py
+          c51a42f3f6451f628c3f453c3e63f7c633684465 wave32-selection/page_selection.py
+          fd6674773423d5c22a338f4ff9e82c65e2fcb593 wave32-selection/test_page_selection.py
+          PINS
+          echo WAVE32_EXACT_8_BLOBS_PASS
+      - name: Three fresh processes with exact acceptance count
+        run: |
+          set -euo pipefail
+          cd docs/review
+          export PYTHONPATH="$PWD/wave32-selection:$PWD/wave29-integrated:$PWD/wave12-integrated:$PWD/wave11-integrated:$PWD/wave20-integrated"
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 -m py_compile wave32-selection/page_selection.py wave32-selection/test_page_selection.py
+          for seed in 1 17 103; do
+            PYTHONHASHSEED="$seed" python3 - <<'PY'
+          import unittest,os
+          suite=unittest.defaultTestLoader.loadTestsFromName('test_page_selection')
+          assert suite.countTestCases()==16
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.testsRun==16 and result.wasSuccessful() and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
+          print('WAVE32_CONTRACT_16_PASS_SEED='+os.environ['PYTHONHASHSEED'])
+          PY
+          done
+          echo WAVE32_PAGE_SELECTION_REVIEW_ONLY_PASS
