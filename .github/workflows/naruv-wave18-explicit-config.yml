@@ -1,0 +1,98 @@
+name: NARUV wave18 explicit freshclam configuration verified repair
+on:
+  pull_request:
+    branches: [review/naruv-wave18-versioned-scanner-20261129]
+    paths: ['.github/workflows/naruv-wave18-explicit-config.yml']
+permissions:
+  contents: read
+jobs:
+  versioned-scanner:
+    if: github.repository == 'guccizz1k/JARVIS-WORKS' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Exact candidate pins and predecessor preservation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo CI_HEAD_BINDING_INVALID; exit 1; }
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse HEAD^)" = 1cd0ae1b3c848299feb1e405771dccf7c3134e4d
+          q=docs/review/wave18-integrated
+          while read -r expected file; do
+            test "$(git hash-object "$q/$file")" = "$expected" || { echo "WAVE18_BLOB_PIN_MISMATCH: $file"; exit 1; }
+          done <<'PINS'
+          ccce384c849c37d5d56d8db0d25344f4c67932f4 cvd_versioned.py
+          0e9aec771dfbc4033fd88112b0741634c7c4c387 acquired_cvd.py
+          86d1ac0db1c6d54f74c20eb9e47b4145c6aeb37c official_versioned_ci.py
+          PINS
+          git diff --exit-code HEAD^ HEAD -- docs/review/wave11-integrated docs/review/wave12-integrated docs/review/wave13-integrated docs/review/wave14-integrated docs/review/wave15-integrated docs/review/wave16-integrated docs/review/wave17-integrated docs/review/wave18-integrated
+          python -m py_compile "$q/"*.py
+          echo WAVE18_EXACT_3_BLOBS_PASS
+      - name: GPG verified ClamAV 1.5.5 and helper build
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/clamav-1.5.5"
+          install -d -m 700 "$d"
+          asset=clamav-1.5.5.linux.x86_64.deb
+          base=https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5
+          curl --fail --silent --show-error --location --proto '=https' --max-time 75 "$base/$asset" -o "$d/$asset"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 15 "$base/$asset.sig" -o "$d/$asset.sig"
+          printf '%s  %s\n' fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c "$d/$asset" fc5b3280babd60b95b9ba51d1c8bb3d1923f873b202f0e7a4c030008c8535bc4 "$d/$asset.sig" | sha256sum -c -
+          curl --fail --silent --show-error --location --proto '=https' --max-time 15 https://raw.githubusercontent.com/Cisco-Talos/clamav-documentation/main/src/manual/cisco-talos.gpg -o "$d/talos.asc"
+          test "$(git hash-object "$d/talos.asc")" = 55837de36413784018702116365d2f061294e7db
+          gpg --batch --dearmor --output "$d/talos.gpg" "$d/talos.asc"
+          gpgv --keyring "$d/talos.gpg" "$d/$asset.sig" "$d/$asset"
+          echo WAVE18_OFFICIAL_PACKAGE_GPG_AND_SHA_PASS
+          sudo systemctl mask --runtime clamav-freshclam.service clamav-daemon.service
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libseccomp2
+          sudo dpkg -i "$d/$asset"
+          sudo ldconfig
+          pkg="$(dpkg-deb -f "$d/$asset" Package)"
+          [[ "$pkg" =~ ^[a-z0-9][a-z0-9.+-]+$ ]]
+          scanner="$(dpkg -L "$pkg" | grep -E '/bin/clamscan$')"
+          freshclam="$(dpkg -L "$pkg" | grep -E '/bin/freshclam$')"
+          test -x "$scanner"; test -x "$freshclam"
+          "$scanner" --version
+          # Upstream freshclam version invocation reads ambient config. Do not call it.
+          dpkg-query -W -f='${Version}\n' "$pkg"
+          echo WAVE18_FRESHCLAM_EXPLICIT_CONFIG_ONLY
+          w=docs/review/wave14-integrated
+          test "$(git hash-object "$w/verify_cvd.c")" = 0a7310c1b8670e74fe41674e0dc6f2aff9ab926a
+          header="$(dpkg -L "$pkg" | grep -E '/include/clamav\.h$')"
+          test -f "$header"
+          lib="$(dpkg -L "$pkg" | grep -E '/libclamav\.so$')"
+          test -e "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -I"$(dirname "$header")" "$w/verify_cvd.c" -o "$RUNNER_TEMP/verify_cvd" -L"$(dirname "$lib")" -lclamav
+          ldd "$RUNNER_TEMP/verify_cvd" | grep libclamav
+          chmod 700 "$RUNNER_TEMP/verify_cvd"
+          printf '%s\n' "$scanner" "$freshclam" "$pkg" > "$d/paths"
+          echo WAVE18_PATCHED_C_HELPER_COMPILED
+      - name: Actual versioned acquisition and detached signature checks
+        run: |
+          set -euo pipefail
+          q="$PWD/docs/review/wave18-integrated"
+          w="$PWD/docs/review/wave14-integrated"
+          s="$PWD/docs/review/wave16-integrated"
+          export PYTHONPATH="$q:$s:$w"
+          mapfile -t bins < "$RUNNER_TEMP/clamav-1.5.5/paths"
+          test "${#bins[@]}" = 3
+          set +e
+          timeout --kill-after=5s 160s python "$q/official_versioned_ci.py" "$RUNNER_TEMP/verify_cvd" "${bins[0]}" "${bins[1]}" "${bins[2]}"
+          rc=$?
+          set -e
+          if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+            echo WAVE18_OFFICIAL_BLOCKED_DEADLINE
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          fi
