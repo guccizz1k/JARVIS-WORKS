@@ -1,0 +1,208 @@
+name: NARUV wave27 signed Ubuntu font cohort and actual PDF queue
+on:
+  pull_request:
+    branches: [review/naruv-wave27-pdf-integrated-20261129]
+    paths: ['.github/workflows/naruv-wave27-ubuntu-cohort.yml']
+permissions:
+  contents: read
+jobs:
+  integrated:
+    if: github.repository == 'guccizz1k/JARVIS-WORKS' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      JW_ENV: review
+      JW_PG_CI_ALLOW: ONLY_EPHEMERAL_LOCAL_DATABASE
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: review
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 386077c311f23d313f60678d3e23692b0e070fbf
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 61adef8e3c4baeb9cfb2b1969cea712a14e68749
+          path: wave5
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install signed PGDG PostgreSQL 17 only in disposable runner
+        run: |
+          set -euo pipefail
+          # Existing CI runner is disposable. Do not start a packaged cluster.
+          sudo systemctl mask --runtime postgresql.service postgresql@.service
+          sudo install -d /etc/postgresql-common/createcluster.d
+          printf 'create_main_cluster = false\n' | sudo tee /etc/postgresql-common/createcluster.d/99-naruv-wave17.conf >/dev/null
+          key="$RUNNER_TEMP/pgdg.asc"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 20 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key"
+          test "$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1=="fpr"{print $10;exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -d /etc/apt/keyrings
+          sudo install -m 0644 "$key" /etc/apt/keyrings/naruv-pgdg.asc
+          # A scoped apt source avoids modifying any existing repository entry.
+          printf 'deb [signed-by=/etc/apt/keyrings/naruv-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main\n' | sudo tee /etc/apt/sources.list.d/naruv-wave17-pgdg.list >/dev/null
+          sudo apt-get update -qq -o Dir::Etc::sourcelist=sources.list.d/naruv-wave17-pgdg.list -o Dir::Etc::sourceparts=-
+          sudo apt-get install -y --no-install-recommends -o Dir::Etc::sourcelist=sources.list.d/naruv-wave17-pgdg.list -o Dir::Etc::sourceparts=- postgresql-17
+          /usr/lib/postgresql/17/bin/postgres --version
+          test "$(id -u)" != 0
+          echo WAVE17_SIGNED_PGDG_PACKAGE_INSTALL_PASS
+          cd source
+          python -m pip install -r requirements-dev.txt -r requirements-pg-stage.txt openpyxl==3.1.5 reportlab==4.4.9 pytest==9.2.0 pytest-asyncio==1.5.0 fastapi==0.165.0 starlette==1.10.0 httpx2==2.16.2 cryptography==50.0.2 pdfplumber==0.11.11 pdfminer.six==20260107 pypdfium2==5.15.2 pillow==13.0.0
+          python -m pip check
+      - name: GPG verified ClamAV 1.5.5 and helper build
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/clamav-1.5.5"
+          install -d -m 700 "$d"
+          asset=clamav-1.5.5.linux.x86_64.deb
+          base=https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5
+          curl --fail --silent --show-error --location --proto '=https' --max-time 75 "$base/$asset" -o "$d/$asset"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 15 "$base/$asset.sig" -o "$d/$asset.sig"
+          printf '%s  %s\n' fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c "$d/$asset" fc5b3280babd60b95b9ba51d1c8bb3d1923f873b202f0e7a4c030008c8535bc4 "$d/$asset.sig" | sha256sum -c -
+          curl --fail --silent --show-error --location --proto '=https' --max-time 15 https://raw.githubusercontent.com/Cisco-Talos/clamav-documentation/main/src/manual/cisco-talos.gpg -o "$d/talos.asc"
+          test "$(git hash-object "$d/talos.asc")" = 55837de36413784018702116365d2f061294e7db
+          gpg --batch --dearmor --output "$d/talos.gpg" "$d/talos.asc"
+          gpgv --keyring "$d/talos.gpg" "$d/$asset.sig" "$d/$asset"
+          echo WAVE20_OFFICIAL_PACKAGE_GPG_AND_SHA_PASS
+          sudo systemctl mask --runtime clamav-freshclam.service clamav-daemon.service
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libseccomp2 tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum fonts-unfonts-core
+          sudo dpkg -i "$d/$asset"
+          sudo ldconfig
+          pkg="$(dpkg-deb -f "$d/$asset" Package)"
+          [[ "$pkg" =~ ^[a-z0-9][a-z0-9.+-]+$ ]]
+          scanner="$(dpkg -L "$pkg" | grep -E '/bin/clamscan$')"
+          freshclam="$(dpkg -L "$pkg" | grep -E '/bin/freshclam$')"
+          test -x "$scanner"; test -x "$freshclam"
+          "$scanner" --version
+          # Upstream freshclam version invocation reads ambient config. Do not call it.
+          dpkg-query -W -f='${Version}\n' "$pkg"
+          echo WAVE20_FRESHCLAM_EXPLICIT_CONFIG_ONLY
+          w=review/docs/review/wave14-integrated
+          test "$(git hash-object "$w/verify_cvd.c")" = 0a7310c1b8670e74fe41674e0dc6f2aff9ab926a
+          header="$(dpkg -L "$pkg" | grep -E '/include/clamav\.h$')"
+          test -f "$header"
+          lib="$(dpkg -L "$pkg" | grep -E '/libclamav\.so$')"
+          test -e "$lib"
+          cc -std=c11 -Wall -Wextra -Werror -I"$(dirname "$header")" "$w/verify_cvd.c" -o "$RUNNER_TEMP/verify_cvd" -L"$(dirname "$lib")" -lclamav
+          ldd "$RUNNER_TEMP/verify_cvd" | grep libclamav
+          chmod 700 "$RUNNER_TEMP/verify_cvd"
+          printf '%s\n' "$scanner" "$freshclam" "$pkg" > "$d/paths"
+          echo WAVE20_PATCHED_C_HELPER_COMPILED
+      - name: Exact source pins and previous candidate protection
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo CI_HEAD_BINDING_INVALID; exit 1; }
+          test "$(git -C review rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C review rev-parse HEAD^)" = dd098b7bd7293d6a023267dec6df7087c9e41a69
+          test "$(git -C source rev-parse HEAD)" = 386077c311f23d313f60678d3e23692b0e070fbf
+          test "$(git -C wave5 rev-parse HEAD)" = 61adef8e3c4baeb9cfb2b1969cea712a14e68749
+          q="$PWD/review/docs/review"
+          while read -r expected file; do
+            test "$(git hash-object "$q/$file")" = "$expected" || { echo "WAVE27_BLOB_PIN_MISMATCH: $file"; exit 1; }
+          done <<'PINS'
+          94e5cd1ca8bfb9db5597ef4f8c29f7b7ec4707ac wave27-integrated/line_review.py
+          20075b00ad0f72804406bb099f9707d157c2a7d6 wave27-integrated/line_pdf.py
+          16cc895a1830594651a13d9719978515eb234768 wave27-integrated/line_pdf_worker.py
+          e074d4488c96c460ccc3b775fa9c00460116d622 wave27-integrated/official_pdf_ci.py
+          748c8b75eeab87c1ad70d8b3b5c2f8b8bc808196 wave27-integrated/test_wave27_real.py
+          36775793baa6e327aa61e0709998d5087a0fde9f wave11-integrated/network_fence.py
+          293217dffcf17bffd2ca26ecec8922edf6a391bd wave11-integrated/review_gates.py
+          83a863e61e160d854719b94811fb084df3cc0355 wave11-integrated/korean_observations.py
+          8b1701e62235752c1130ee27bca869f50002d4f2 wave11-integrated/pinned/naruv_document_review.py
+          8276e2bc36f26f1770ee366cd78d2247ec992db3 wave20-integrated/scan_bound.py
+          823128af2c55590dc64b24324b1d59826f7ea889 wave27-ubuntu-cohort/test_wave27_ubuntu.py
+          PINS
+          echo WAVE27_EXACT_11_BLOBS_PASS
+          git -C review diff --exit-code HEAD^ HEAD -- docs/review/wave11-integrated docs/review/wave12-integrated docs/review/wave13-integrated docs/review/wave14-integrated docs/review/wave15-integrated docs/review/wave16-integrated docs/review/wave17-integrated docs/review/wave18-integrated docs/review/wave19-integrated docs/review/wave20-integrated docs/review/wave25-integrated docs/review/wave27-integrated
+          (cd source && python scripts/naruv_v223_source_custody.py)
+          c="$RUNNER_TEMP/wave27-overlay"
+          test "$(git hash-object wave5/docs/review/p0-p3-wave5/build.py)" = 328cea10578cec4a38a36c7fede355bb4d79c8d6
+          python wave5/docs/review/p0-p3-wave5/build.py wave5/docs/review/p0-p3-wave2 "$c"
+          test "$(sha256sum "$c/payroll-statement-candidate.py" | cut -d' ' -f1)" = 723641e7c655866ca04fbd5c72fbf33de1ba1fb0328d338bbe4f90b23c40a164
+      - name: Actual official scanner and PG17 mixed and line PDF queue
+        env:
+          REVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          export WAVE27_REVIEW_ROOT="$PWD/review/docs/review"
+          q="$WAVE27_REVIEW_ROOT/wave20-integrated"
+          d="$RUNNER_TEMP/wave27-stage"
+          install -d -m 700 "$d" "$d/pinned"
+          cp "$WAVE27_REVIEW_ROOT/wave27-integrated/"*.py "$d/"
+          cp "$WAVE27_REVIEW_ROOT/wave27-ubuntu-cohort/test_wave27_ubuntu.py" "$d/"
+          # Separately identify the authenticated Ubuntu package, not the local font.
+          f="$RUNNER_TEMP/wave27-font-package"
+          install -d -m 700 "$f"
+          (
+            cd "$f"
+            v='1:1.0.2-080608-18'
+            test "$(dpkg-query -W -f='${Version}' fonts-unfonts-core)" = "$v"
+            apt-cache show "fonts-unfonts-core=$v" | awk '$1=="SHA256:"{print $2}' | sort -u > expected
+            test "$(wc -l < expected)" = 1
+            expected="$(cat expected)"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+            apt-get -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false download "fonts-unfonts-core=$v"
+            mapfile -t deb < <(find . -maxdepth 1 -type f -name 'fonts-unfonts-core_*_all.deb')
+            test "${#deb[@]}" = 1
+            printf '%s  %s\n' "$expected" "${deb[0]}" | sha256sum -c -
+            test "$(dpkg-deb -f "${deb[0]}" Version)" = "$v"
+            dpkg-deb -x "${deb[0]}" extract
+            for font in UnDotum.ttf UnBatang.ttf; do
+              cmp "extract/usr/share/fonts/truetype/unfonts-core/$font" "/usr/share/fonts/truetype/unfonts-core/$font"
+            done
+            printf '%s  %s\n' 153b3310eb14a6ad51b3eae2d76f2cb8336dd9387dd9080a4755e9a7f532728e extract/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf | sha256sum -c -
+            echo "WAVE27_UBUNTU_SIGNED_APT_PACKAGE_SHA256=$expected"
+            sha256sum extract/usr/share/fonts/truetype/unfonts-core/{UnDotum,UnBatang}.ttf
+          )
+          export WAVE27_UBUNTU_FONT_ROOT="$f/extract/usr/share/fonts/truetype/unfonts-core"
+          export WAVE27_UBUNTU_BATANG_SHA256="$(sha256sum "$WAVE27_UBUNTU_FONT_ROOT/UnBatang.ttf" | cut -d' ' -f1)"
+          echo WAVE27_UBUNTU_FONT_PACKAGE_PROVENANCE_PASS
+          p11="$WAVE27_REVIEW_ROOT/wave11-integrated"
+          cp "$p11/network_fence.py" "$p11/review_gates.py" "$p11/korean_observations.py" "$d/"
+          cp "$p11/pinned/naruv_document_review.py" "$d/pinned/"
+          printf '%s  %s\n' 48a28e97b34fc8e5b157657633670cd1b7de126cfc414da65ce9c3d5bc8be733 /usr/share/fonts/truetype/nanum/NanumGothic.ttf | sha256sum -c -
+          i="$PWD/review/docs/review/wave19-integrated"
+          j="$PWD/review/docs/review/wave18-integrated"
+          k="$PWD/review/docs/review/wave17-integrated"
+          mapfile -t bins < "$RUNNER_TEMP/clamav-1.5.5/paths"
+          test "${#bins[@]}" = 3
+          export WAVE20_SCANNER_PATHS="$RUNNER_TEMP/verify_cvd|${bins[0]}|${bins[1]}|${bins[2]}"
+          p="$PWD/review/docs/review/wave11-integrated"
+          v="$PWD/review/docs/review/wave12-integrated"
+          w="$PWD/review/docs/review/wave14-integrated"
+          u="$PWD/review/docs/review/wave15-integrated"
+          s="$PWD/review/docs/review/wave16-integrated"
+          c="$RUNNER_TEMP/wave27-overlay"
+          export WAVE2_DIR="$PWD/wave5/docs/review/p0-p3-wave2"
+          restore() {
+            git -C source restore --source=HEAD -- app/naruv_kr_payroll_review.py
+            git -C source diff --exit-code
+          }
+          trap restore EXIT
+          cp "$c/payroll-statement-candidate.py" source/app/naruv_kr_payroll_review.py
+          (
+            cd source
+            export PYTHONPATH="$d:$q:$i:$j:$k:$s:$u:$w:$p:$v:$PWD"
+            python -m py_compile "$d/"*.py app/naruv_kr_payroll_review.py
+            python -m pytest -q -s --strict-markers -o asyncio_default_fixture_loop_scope=function -W error::pytest.PytestDeprecationWarning -W error::starlette.exceptions.StarletteDeprecationWarning "$d/test_wave27_ubuntu.py" --junitxml="$RUNNER_TEMP/wave27.xml"
+            python - "$RUNNER_TEMP/wave27.xml" <<'PY'
+          import sys,xml.etree.ElementTree as E
+          s=E.parse(sys.argv[1]).getroot().find('testsuite')
+          assert s is not None and s.attrib['tests']=='1' and all(s.attrib[k]=='0' for k in ('failures','errors','skipped')),s.attrib
+          print('WAVE27_FOCUSED_CASE_PASS')
+          PY
+          )
+          restore
+          trap - EXIT
+          (cd source && python scripts/naruv_v223_source_custody.py)
+          echo WAVE27_UBUNTU_COHORT_INTEGRATION_PASS
